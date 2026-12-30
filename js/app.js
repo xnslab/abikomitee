@@ -84,7 +84,7 @@ const Views = {};
 let cleanup = null;
 
 function shell(active) {
-  const nav = [['#/', 'Events'], isKom() && ['#/helfer', 'Helferstunden'], isKom() && ['#/schueler', 'Schüler'], ME?.rolle !== 'admin' && ['#/meins', 'Meins'], isKom() && ['#/einstellungen', 'Einstellungen']].filter(Boolean);
+  const nav = [['#/', 'Events'], ['#/umfragen', 'Umfragen'], isKom() && ['#/helfer', 'Helferstunden'], isKom() && ['#/schueler', 'Schüler'], ME?.rolle !== 'admin' && ['#/meins', 'Meins'], isKom() && ['#/einstellungen', 'Einstellungen']].filter(Boolean);
   put($('#app'), html`<header class="top"><a class="brand" href="#/">${brandMark(SETTINGS)}${SETTINGS.app_name || 'Abikomitee'}</a>
     <div class="navwrap"><nav>${nav.map(([h, l]) => html`<a href="${h}" class="${h === active ? 'on' : ''}">${l}</a>`)}</nav></div>
     <div class="acts"><button id="theme" class="ghost theme" title="Hell/Dunkel" aria-label="Hell/Dunkel wechseln">${themeIcon()}</button><button id="logout" class="ghost">Abmelden</button></div></header>
@@ -128,16 +128,19 @@ async function route() {
   const my = ++seq;
   cleanup?.(); cleanup = null;
   try {
+    const geteilt = location.hash.match(/^#\/?(?:u|umfrage)\/([^/?]+)/);
+    if (geteilt) return await Views.umfrage(geteilt[1]);
     ME = await DB.me();
     if (!ME) return loginView();
     SETTINGS = (await DB.list('settings'))[0] || {};
     if (my !== seq) return;
-    const [page = '', id, tab] = location.hash.replace(/^#\/?/, '').split('/');
+    const [page = '', id, tab, sub] = location.hash.replace(/^#\/?/, '').split('/');
     const view = shell(page === 'event' || !page ? '#/' : '#/' + page);
-    if (page === 'event') await Views.event(view, id, tab);
+    if (page === 'event') await Views.event(view, id, tab, sub);
     else if (page === 'schueler' && isKom()) await Views.students(view);
     else if (page === 'einstellungen' && isKom()) await Views.settings(view);
     else if (page === 'helfer' && isKom()) await Views.hours(view);
+    else if (page === 'umfragen') await Views.polls(view, id);
     else if (page === 'meins') await Views.mine(view);
     else await Views.home(view);
   } catch (e) {
