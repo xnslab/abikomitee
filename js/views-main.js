@@ -24,11 +24,13 @@ Views.home = async (el) => {
   const today = new Date().toLocaleDateString('sv');
   const next = events.filter((e) => (e.end_date || e.start_date) >= today), past = events.filter((e) => (e.end_date || e.start_date) < today).reverse();
   const open = isKom() ? (await DB.list('ticket_orders')).filter((o) => wartet(o) || zuZahlen(o)) : [];
+  const gestern = new Date(Date.now() - 864e5).toLocaleDateString('sv');
+  const einlass = (e) => isStaff() && hat(e, 'tickets') && (e.max_tickets > 0 || Number(e.ticket_preis) > 0) && (e.end_date || e.start_date) >= gestern;
   const card = (e) => {
     const mine = open.filter((o) => o.event_id === e.id), asked = mine.filter(wartet).length, wait = mine.filter(zuZahlen).length;
     const d = new Date(e.start_date + 'T12:00'), info = [e.end_date && e.end_date !== e.start_date ? zeitraum(e) : '', e.ort].filter(Boolean).join(' · ');
     return html`<li><a href="#/event/${e.id}"><time datetime="${e.start_date}"><b>${d.getDate()}</b>${d.toLocaleDateString('de-DE', { month: 'short' }).replace('.', '')} ${String(d.getFullYear()).slice(2)}</time>
-      <span class="what"><b>${e.titel}</b>${info ? html`<span class="muted">${info}</span>` : ''}</span>${asked || wait ? html`<span class="state">${asked ? html`<span class="pill warn">${asked} ${asked === 1 ? 'Anfrage' : 'Anfragen'}</span>` : ''}${wait ? html`<span class="pill">${wait} unbezahlt</span>` : ''}</span>` : ''}</a></li>`;
+      <span class="what"><b>${e.titel}</b>${info ? html`<span class="muted">${info}</span>` : ''}</span>${asked || wait ? html`<span class="state">${asked ? html`<span class="pill warn">${asked} ${asked === 1 ? 'Anfrage' : 'Anfragen'}</span>` : ''}${wait ? html`<span class="pill">${wait} unbezahlt</span>` : ''}</span>` : ''}</a>${einlass(e) ? html`<a class="btn einlass" href="#/event/${e.id}/einlass/scan" aria-label="Einlass ${e.titel}">Einlass</a>` : ''}</li>`;
   };
   put(el, html`${appHinweis()}<section id="news"></section><section id="todo"></section><div class="head"><h1>Events</h1>${isKom() ? html`<div class="row"><button id="newnews">+ Ankündigung</button><button class="primary" id="new">+ Event</button></div>` : ''}</div>
     ${next.length ? html`<ul class="events">${next.map(card)}</ul>` : empty('Noch keine Events.')}
@@ -76,7 +78,7 @@ Views.students = async (el) => {
   });
   on(el, '[data-edit]', async (b) => {
     const s = list.find((x) => x.id === b.dataset.edit);
-    const v = await dialog(voll(s), [...fields(s), { n: 'reset', label: 'Neuen Zugangscode erzeugen', type: 'checkbox' }, { n: 'del', label: 'Schüler löschen (inkl. Bestellungen und Tickets)', type: 'checkbox' }]);
+    const v = await dialog(voll(s), [...fields(s), { n: 'reset', label: 'Neuen Zugangscode erzeugen (Passwort vergessen)', type: 'checkbox' }, { n: 'del', label: 'Schüler löschen (inkl. Bestellungen & Tickets)', type: 'checkbox' }]);
     if (!v) return;
     const { reset, del, ...patch } = v;
     if (del) { if (s.id === ME.id) throw new Error('Dich selbst kannst du nicht löschen'); if (!(await confirmBox(`${voll(s)} wirklich löschen?`))) return; await DB.remove('students', s.id); }
@@ -106,7 +108,7 @@ Views.settings = async (el) => {
           <div class="field"><span>Logo</span><div class="logoprev">${s.logo ? html`<img src="${s.logo}" alt="">` : ''}<label class="btn">${s.logo ? 'Ändern' : 'Hochladen'}<input type="file" id="logofile" accept="image/*" hidden></label>${s.logo ? html`<button type="button" class="ghost" id="logoweg">Entfernen</button>` : ''}</div></div>
         </section>
         <section class="card"><h3>Bezahlung</h3>
-          ${feld('empfaenger', 'Kontoinhaber')}${feld('iban', 'IBAN')}${feld('paypal', 'PayPal-Link')}
+          ${feld('empfaenger', 'Kontoinhaber')}${feld('iban', 'IBAN')}${feld('paypal', 'PayPal-Link (optional)')}
         </section>
         <section class="card"><h3>Schichten</h3>
           <label class="check"><input type="checkbox" name="austragen_erlaubt" ${s.austragen_erlaubt !== false ? 'checked' : ''}> Schüler dürfen sich selbst aus Schichten austragen</label>
@@ -134,7 +136,7 @@ Views.settings = async (el) => {
       const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
       c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
       await logoSpeichern(c.toDataURL('image/png'));
-    } catch { toast('Fehler beim Bild-upload'); }
+    } catch { toast('Das Bild konnte nicht gelesen werden'); }
   }, 'change');
   on(el, '#logoweg', () => logoSpeichern(''));
   on(el, '#reset', () => { DB.reset(); location.reload(); });
@@ -193,7 +195,8 @@ function spiegeln(el) {
     karten.forEach((k) => { if (ruhig(k)) return; k.classList.add('live'); setze(k, z(ev.gamma - null0[0]), z(ev.beta - null0[1])); });
   };
   const D = window.DeviceOrientationEvent, an = () => window.addEventListener('deviceorientation', neigen);
-  if (matchMedia('(pointer: coarse)').matches && D) 
+  if (matchMedia('(pointer: coarse)').matches && D) {
+    if (D.requestPermission) karten.forEach((k) => k.addEventListener('click', () => D.requestPermission().then((r) => { if (r === 'granted') an(); }).catch(() => {}), { once: true }));
     else an();
   }
   cleanup = () => { cancelAnimationFrame(raf); beruehrt = true; window.removeEventListener('deviceorientation', neigen); };

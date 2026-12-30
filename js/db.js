@@ -78,7 +78,7 @@ function demoDb() {
     students: () => ({ klasse: '', rolle: 'schueler', code: code() }),
     events: () => ({ end_date: null, ort: '', beschreibung: '', ticket_preis: 0, max_tickets: 0, bestellung_offen: false, anfrage_bis: null }),
     products: () => ({ preis: 0, mit_empfaenger: false, ist_ticket: false }),
-    polls: () => ({ mehrfach: false, offen: true, typ: 'auswahl', max_auswahl: null, eigene: false, offen_bis: null, ergebnis: 'komitee', anonym: false }),
+    polls: () => ({ mehrfach: false, offen: true, typ: 'auswahl', max_auswahl: null, eigene: false, offen_bis: null, ergebnis: 'komitee', anonym: false, kurz: null, teilen: null, nur_link: false }),
     tasks: () => ({ erledigt: false, student_id: null, faellig: null }),
   };
   const add = (t, r) => { const row = { id: uid(), created_at: now(), ...(defaults[t]?.() || {}), ...r }; D[t].push(row); return row; };
@@ -104,6 +104,13 @@ function demoDb() {
   }
   const meRow = () => D.students.find((x) => x.id === get(SES)) || null;
   const fail = (m) => { throw new Error(m); };
+  const pollFrei = (p, dabei) => p.typ !== 'text' && (p.ergebnis === 'alle' || (p.ergebnis === 'abgestimmt' && (dabei || !p.offen || (p.offen_bis && new Date(p.offen_bis) <= new Date()))));
+  const pollZahlen = (p) => {
+    const v = D.poll_votes.filter((x) => x.poll_id === p.id), n = p.optionen.length;
+    const zahlen = p.typ === 'text' ? [] : p.typ === 'skala' ? [1, 2, 3, 4, 5].map((k) => v.filter((x) => x.auswahl[0] === k).length)
+      : p.optionen.map((_, i) => v.reduce((s, x) => s + (!x.auswahl.includes(i) ? 0 : p.typ === 'rang' ? n - x.auswahl.indexOf(i) : 1), 0));
+    return { id: p.id, stimmen: v.length, gaeste: v.filter((x) => !x.student_id).length, zahlen, texte: p.typ === 'text' ? v.map((x) => x.antwort) : null };
+  };
   const need = (...roles) => { if (!roles.includes(meRow()?.rolle)) fail('Nicht erlaubt'); };
   const KOM = ['komitee', 'admin'], STAFF = ['helfer', ...KOM];
   const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -182,8 +189,8 @@ function demoDb() {
       const t = D.tickets.find((x) => x.token === p_token.toLowerCase() && x.event_id === p_event && x.eingecheckt_am) || fail('Ticket ist nicht eingecheckt');
       t.eingecheckt_am = null;
     },
-    vote({ p_poll, p_auswahl, p_antwort }) {
-      const p = D.polls.find((x) => x.id === p_poll), me = meRow(); let a = [...(p_auswahl || [])], txt = (p_antwort || '').trim();
+    vote({ p_poll, p_auswahl, p_antwort, gast }) {
+      const p = D.polls.find((x) => x.id === p_poll), wer = gast || { student_id: meRow().id }; let a = [...(p_auswahl || [])], txt = (p_antwort || '').trim();
       if (!p?.offen || (p.offen_bis && new Date(p.offen_bis) <= new Date())) fail('Umfrage ist geschlossen');
       if (p.typ === 'text') { if (!txt) fail('Bitte etwas schreiben'); a = []; }
       else {
@@ -194,12 +201,22 @@ function demoDb() {
         txt = null; if (!a.length) fail('Bitte etwas auswählen');
         if (p.typ === 'auswahl' && p.mehrfach && p.max_auswahl && a.length > p.max_auswahl) fail(`Höchstens ${p.max_auswahl} Antworten`);
       }
-      drop('poll_votes', (v) => v.poll_id === p_poll && v.student_id === me.id);
-      add('poll_votes', { poll_id: p_poll, student_id: me.id, auswahl: a, antwort: txt });
+      drop('poll_votes', (v) => v.poll_id === p_poll && (gast ? v.geraet === gast.geraet : v.student_id === wer.student_id));
+      add('poll_votes', { poll_id: p_poll, ...wer, auswahl: a, antwort: txt });
     },
     poll_results({ p_event }) {
       const me = meRow(), kom = KOM.includes(me.rolle);
       return D.polls.filter((p) => p.event_id === p_event && (kom || pollFrei(p, D.poll_votes.some((x) => x.poll_id === p.id && x.student_id === me.id)))).map(pollZahlen);
+    },
+    shared_poll({ p_token, p_geraet }) {
+      const p = D.polls.find((x) => p_token && [x.kurz, x.teilen].includes(p_token.toLowerCase())), me = meRow(); if (!p) return null;
+      const v = D.poll_votes.find((x) => x.poll_id === p.id && (me ? x.student_id === me.id : x.geraet === p_geraet));
+      return { umfrage: p, event: D.events.find((x) => x.id === p.event_id).titel, konto: !!me, stimme: v ? { auswahl: v.auswahl, antwort: v.antwort, name: v.gast_name } : null, ergebnis: pollFrei(p, !!v) ? pollZahlen(p) : null };
+    },
+    shared_vote({ p_token, p_geraet, p_name, p_auswahl, p_antwort }) {
+      const p = D.polls.find((x) => p_token && [x.kurz, x.teilen].includes(p_token.toLowerCase())), me = meRow(); if (!p) fail('Diesen Link gibt es nicht mehr');
+      if (!me && !p.anonym && !p_name) fail('Bitte deinen Namen eingeben');
+      RPC.vote({ p_poll: p.id, p_auswahl, p_antwort, gast: me ? null : { student_id: null, geraet: p_geraet, gast_name: p.anonym ? null : p_name } });
     },
     poll_remove_option({ p_poll, p_index }) {
       need(...KOM); const p = D.polls.find((x) => x.id === p_poll); if (p.optionen.length <= 2) fail('Mindestens zwei Antworten müssen bleiben');

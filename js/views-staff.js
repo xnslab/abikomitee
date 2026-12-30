@@ -67,7 +67,7 @@ Tabs.kasse = async (el, e) => {
 };
 
 const SCAN = { ok: 'Gültig – herein!', benutzt: 'Schon eingecheckt', unbekannt: 'Ticket unbekannt', falsches_event: 'Anderes Event', unbezahlt: 'Noch nicht bezahlt' };
-Tabs.einlass = async (el, e) => {
+Tabs.einlass = async (el, e, sub) => {
   put(el, html`<div class="card narrow"><div class="scanner" id="scanbox" hidden><video id="cam" playsinline muted></video><div class="sc-frame"><i></i><i></i><i></i><i></i></div></div><div class="row"><button class="primary" id="start">Kamera starten</button></div>
     <form id="manual" class="row"><input name="code" placeholder="Code eingeben" autocomplete="off"><button>Prüfen</button></form></div>
     <dialog id="scan"><div id="result" aria-live="assertive"></div><button class="wide" id="next" autofocus>Weiter scannen</button></dialog>`);
@@ -150,6 +150,7 @@ Tabs.einlass = async (el, e) => {
     };
     tick();
   });
+  if (sub === 'scan') $('#start', el).click();
 };
 
 Tabs.aufgaben = async (el, e) => {
