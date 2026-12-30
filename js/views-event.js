@@ -1,6 +1,6 @@
 'use strict';
 const Tabs = {}; 
-Views.event = async (el, id, tab) => {
+Views.event = async (el, id, tab, sub) => {
   const e = (await DB.list('events', { id }))[0];
   if (!e) { put(el, empty('Event nicht gefunden.')); return; }
   const tabs = [['einlass', 'Einlass', isStaff()], ['info', 'Übersicht', true], ['tickets', 'Tickets', true], ['umfragen', 'Umfragen', true], ['schichten', 'Schichtplan', true],
@@ -10,7 +10,7 @@ Views.event = async (el, id, tab) => {
   put(el, html`<a class="back" href="#/">← Alle Events</a><div class="head"><div><h1>${e.titel}</h1><span class="muted">${zeitraum(e)}${e.ort ? ' · ' + e.ort : ''}</span></div></div>
     <div class="navwrap tabwrap"><nav class="tabs">${tabs.map(([k, l]) => html`<a href="#/event/${e.id}/${k}" class="${k === cur ? 'on' : ''}">${l}</a>`)}</nav></div><section id="tab"></section>`);
   navHint($('.tabs', el), $('.tabwrap', el));
-  await Tabs[cur]($('#tab', el), e);
+  await Tabs[cur]($('#tab', el), e, sub);
 };
 
 Tabs.info = async (el, e) => {
@@ -222,60 +222,191 @@ document.addEventListener('click', (e) => {
   f = f.includes(i) ? f.filter((x) => x !== i) : [...f, i]; box.dataset.folge = f.join(',');
   $$('[data-rang]', box).forEach((k) => { $('.nr', k).textContent = f.includes(k.dataset.rang) ? f.indexOf(k.dataset.rang) + 1 : ''; });
 });
-async function stimmeAb(f, p,) {
+async function stimmeAb(f, p, link) {
   let a = [], antwort = null;
   if (p.typ === 'text') antwort = f.antwort.value.trim();
   else if (p.typ === 'rang') a = $('.rang', f).dataset.folge.split(',').filter(Boolean).map(Number);
   else { a = $$('input[name=o]:checked', f).map((i) => Number(i.value)); antwort = f.eigene?.value.trim() || null; }
   if (!a.length && !antwort) throw new Error(p.typ === 'text' ? 'Bitte etwas schreiben' : 'Bitte etwas auswählen');
   if (p.typ === 'auswahl' && p.mehrfach && p.max_auswahl && a.length + (antwort ? 1 : 0) > p.max_auswahl) throw new Error(`Höchstens ${p.max_auswahl} Antworten`);
-  await DB.rpc('vote', { p_poll: p.id, p_auswahl: a, p_antwort: antwort });
+  if (link) await DB.rpc('shared_vote', { p_token: link.token, p_geraet: link.geraet, p_name: f.gastname?.value.trim() || null, p_auswahl: a, p_antwort: antwort });
+  else await DB.rpc('vote', { p_poll: p.id, p_auswahl: a, p_antwort: antwort });
 }
 
-Tabs.umfragen = async (el, e) => {
+let linkGeraet = null, frischAbgestimmt = false;
+function geraetId() {
+  if (linkGeraet) return linkGeraet;
+  try { linkGeraet = localStorage.getItem('abi-geraet'); } catch {}
+  if (!linkGeraet) { linkGeraet = crypto.randomUUID(); try { localStorage.setItem('abi-geraet', linkGeraet); } catch {} }
+  return linkGeraet;
+}
+Views.umfrage = async (token) => {
+  const link = { token, geraet: geraetId() }, gueltig = /^[0-9a-z-]{6,36}$/i.test(token || '');
+  const [br, d] = await Promise.all([DB.rpc('public_branding').catch(() => null), gueltig ? DB.rpc('shared_poll', { p_token: token, p_geraet: link.geraet }) : null]);
+  const name = br?.app_name || 'Abikomitee', seite = (inhalt) => put($('#app'), html`<main class="geteilt"><a class="brand" href="#/">${brandMark(br)}${name}</a>${inhalt}</main>${FOOT()}`);
+  document.title = d ? `${d.umfrage.frage} – ${name}` : name; favicon(br?.logo || '', name);
+  if (!d) return seite(html`<div class="card"><h1>Umfrage nicht gefunden</h1><p class="muted">Der Link ist nicht mehr gültig.</p></div>`);
+  const p = d.umfrage, info = pollInfo(p), v = d.stimme, r = d.ergebnis;
+  if (v) return seite(html`<div class="card"><div class="fertig ${frischAbgestimmt ? 'pop' : ''}"><div class="ring">${new Safe(CHECK)}</div><h1>Du hast teilgenommen</h1><p class="muted">${p.frage}</p></div>
+    ${r ? html`<div class="ergebnis">${pollFelder({ ...p, offen: false }, v, r)}<p class="beteiligung">${r.stimmen} ${r.stimmen === 1 ? 'Stimme' : 'Stimmen'}</p></div>` : ''}</div>`);
+  seite(html`<form class="card" id="gf"><p class="muted">${d.event}</p><h1>${p.frage}</h1>${info ? html`<p class="muted">${info}</p>` : ''}
+    ${pollFelder(p, v, r)}
+    ${pollOffen(p) && !p.anonym && !d.konto ? html`<label class="field"><span>Dein Name</span><input name="gastname" required maxlength="60" autocomplete="name" ></label>` : ''}
+    ${pollOffen(p) ? html`<button class="primary wide">${p.typ === 'text' ? 'Absenden' : 'Abstimmen'}</button>` : ''}</form>`);
+  on(document, '#gf', async (f) => { await stimmeAb(f, p, link); frischAbgestimmt = true; try { await route(); scrollTo(0, 0); } finally { frischAbgestimmt = false; } }, 'submit');
+};
+const pollLink = (p) => `${location.origin}${location.pathname.replace(/index\.html$/, '')}#u/${p.kurz}`;
+const kurzCode = () => [...crypto.getRandomValues(new Uint8Array(6))].map((x) => 'abcdefghjkmnpqrstuvwxyz23456789'[x % 31]).join('');
+
+Views.polls = async (el, sub) => {
+  const [events, polls, votes] = await Promise.all([DB.list('events'), DB.list('polls'), DB.list('poll_votes', { student_id: ME.id })]);
+  const ev = (p) => events.find((e) => e.id === p.event_id), kom = isKom(), dabei = (p) => votes.some((v) => v.poll_id === p.id);
+  const heute = new Date().toLocaleDateString('sv'), vorbei = (e) => (e.end_date || e.start_date) < heute;
+  const wahl = events.filter((e) => hat(e, 'umfragen')).sort((a, b) => vorbei(a) - vorbei(b) || a.start_date.localeCompare(b.start_date));
+  if (sub === 'neu' && kom && wahl.length) return umfrageEditor(el, wahl[0], 'neu', wahl);
+  const offen = polls.filter((p) => ev(p) && hat(ev(p), 'umfragen') && pollOffen(p) && (kom || !p.nur_link))
+    .sort((a, b) => dabei(a) - dabei(b) || (a.offen_bis || '9').localeCompare(b.offen_bis || '9') || b.created_at.localeCompare(a.created_at));
+  put(el, html`<div class="head"><h1>Umfragen</h1>${kom && wahl.length ? html`<a class="btn primary" href="#/umfragen/neu">+ Umfrage</a>` : ''}</div>
+    ${offen.length ? html`<ul class="events">${offen.map((p) => html`<li><a href="#/event/${p.event_id}/umfragen"><span class="what"><b>${p.frage}</b><span class="muted">${ev(p).titel}${p.offen_bis ? ` · bis ${zeitpunkt(p.offen_bis)}` : ''}</span></span>
+      <span class="state">${kom && p.nur_link ? html`<span class="pill">${p.kurz || p.teilen ? 'nur über den Link' : 'nicht angezeigt'}</span>` : ''}${dabei(p) ? html`<span class="pill ok">Abgestimmt</span>` : ''}</span></a></li>`)}</ul>` : empty('Gerade keine offenen Umfragen.')}`);
+};
+
+const ARTBILD = {
+  auswahl: '<circle cx="5" cy="6" r="2.5"/><circle cx="5" cy="17" r="2.5"/><path d="M11 6h10M11 17h10"/>',
+  rang: '<path d="M4 20v-6h5v6M9 20V6h6v14M15 20v-9h5v9M2 20h20"/>',
+  skala: '<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z"/>',
+  text: '<path d="M4 6h16M4 12h16M4 18h9"/>',
+};
+async function umfrageEditor(el, e, id, wahl) {
+  const neu = id === 'neu', liste = wahl ? '#/umfragen' : `#/event/${e.id}/umfragen`;
+  const [alt, erg] = neu ? [null, []] : await Promise.all([DB.list('polls', { id }).then((r) => r[0]), DB.rpc('poll_results', { p_event: e.id })]);
+  if (!neu && !alt) { put(el, empty('Umfrage nicht gefunden.')); return; }
+  const p = alt || { frage: '', typ: 'auswahl', optionen: [], mehrfach: false, max_auswahl: null, eigene: false, offen: true, offen_bis: null, ergebnis: 'komitee', anonym: false, nur_link: false };
+  const fest = (erg.find((x) => x.id === id)?.stimmen || 0) > 0;
+  let texte = ['auswahl', 'rang'].includes(p.typ) ? [...p.optionen] : [], alteZahl = fest ? texte.length : 0, dirty = false;
+  while (texte.length < 2) texte.push('');
+  const schalter = (n, l, an, attr = '') => html`<label class="schalter" data-feld="${n}"><span>${l}</span><input type="checkbox" role="switch" name="${n}" ${an ? 'checked' : ''} ${attr}></label>`;
+  put(el, html`<a class="back zurueck" href="${liste}">← Umfragen</a><form id="ue" class="editor"><div class="ed-form">
+      ${wahl ? html`<section class="card ed-opt"><label class="schalter"><span>Event</span><select name="event">${wahl.map((x) => html`<option value="${x.id}">${x.titel}</option>`)}</select></label></section>` : ''}
+      <section class="card"><input name="frage" class="ed-frage" placeholder="Frage" aria-label="Frage" value="${p.frage}" required maxlength="200" autocomplete="off">
+        <div class="arten" role="radiogroup" aria-label="Art">${ARTEN.map(([k, l]) => html`<label><input type="radio" name="typ" value="${k}" ${p.typ === k ? 'checked' : ''} ${fest ? 'disabled' : ''}><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${new Safe(ARTBILD[k])}</svg>${l}</span></label>`)}</div></section>
+      <section class="card" data-fuer="auswahl rang"><h3>Antworten</h3><ol class="ed-liste"></ol><button type="button" id="mehr">+ Antwort</button></section>
+      <section class="card" data-fuer="skala"><h3>Beschriftung</h3><div class="cols"><label class="field"><span>1 bedeutet</span><input name="von" maxlength="40" value="${p.typ === 'skala' ? p.optionen[0] : ''}"></label><label class="field"><span>5 bedeutet</span><input name="bis" maxlength="40" value="${p.typ === 'skala' ? p.optionen[1] : ''}"></label></div></section>
+      <section class="card ed-opt" data-fuer="auswahl">${schalter('mehrfach', 'Mehrere Antworten', p.mehrfach)}
+        <label class="schalter" data-feld="max"><span>Höchstens</span><input type="number" name="max" min="2" max="40" class="num" placeholder="alle" value="${p.max_auswahl}"></label>
+        ${schalter('eigene', 'Eigene Antworten erlauben', p.eigene)}</section>
+      <section class="card ed-opt">${schalter('sichtbar', html`Allen Schülern anzeigen<small>Wenn diese Option aktiviert wird, wird allen Schülern die Umfrage auf der Start- und Eventseite angezeigt. Sollen Umfragen nur per Link erreichbar sein (z.&nbsp;B. für Lehrer), diese Option ausschalten.</small>`, !p.nur_link)}${schalter('offen', 'Abstimmen möglich', p.offen)}
+        <label class="schalter" data-feld="frist"><span>Endet am</span><input type="datetime-local" name="offen_bis" value="${alsEingabe(p.offen_bis)}"></label>
+        ${schalter('anonym', 'Anonym, auch für das Komitee', p.anonym, fest && p.anonym ? 'disabled' : '')}
+        <label class="schalter" data-fuer="auswahl rang skala"><span>Ergebnis sehen</span><select name="ergebnis">${[['komitee', 'Nur Komitee'], ['abgestimmt', 'Wer abgestimmt hat'], ['alle', 'Alle, sofort']].map(([k, l]) => html`<option value="${k}" ${p.ergebnis === k ? 'selected' : ''}>${l}</option>`)}</select></label></section>
+      <div class="ed-ende"><a class="btn zurueck" id="abbruch" href="${liste}">Abbrechen</a><button class="primary">${neu ? 'Erstellen' : 'Speichern'}</button></div></div>
+    <aside class="ed-vorschau"><h3>Vorschau</h3><div class="card" inert></div></aside></form>`);
+  const f = $('#ue', el), ol = $('.ed-liste', f), typ = () => $('[name=typ]:checked', f).value;
+  const lesen = () => {
+    const t = typ(), wahl = t === 'auswahl' || t === 'rang', von = f.von.value.trim(), bis = f.bis.value.trim(), mehrfach = t === 'auswahl' && f.mehrfach.checked, max = Math.floor(f.max.value);
+    return { frage: f.frage.value.trim(), typ: t, optionen: wahl ? texte.map((x) => x.trim()) : t === 'skala' && (von || bis) ? [von, bis] : [], mehrfach, max_auswahl: mehrfach && max > 0 ? max : null, eigene: t === 'auswahl' && f.eigene.checked,
+      offen: f.offen.checked, offen_bis: f.offen_bis.value ? new Date(f.offen_bis.value).toISOString() : null, ergebnis: t === 'text' ? 'komitee' : f.ergebnis.value, anonym: f.anonym.checked, nur_link: !f.sichtbar.checked };
+  };
+  const vorschau = () => {
+    const t = typ(), v = lesen();
+    $$('[data-fuer]', f).forEach((x) => { x.hidden = !x.dataset.fuer.split(' ').includes(t); });
+    $('[data-feld=max]', f).hidden = !f.mehrfach.checked;
+    v.optionen = t === 'skala' ? v.optionen : v.optionen.filter(Boolean);
+    const info = pollInfo(v);
+    put($('.ed-vorschau .card', f), html`<h3>${v.frage || 'Frage'}</h3>${info ? html`<p class="muted">${info}</p>` : ''}${pollFelder({ ...v, offen: true, offen_bis: null })}<button type="button" class="primary">${t === 'text' ? 'Absenden' : 'Abstimmen'}</button>`);
+  };
+  const zeichnen = (fokus) => {
+    put(ol, html`${texte.map((x, i) => html`<li><input value="${x}" maxlength="80" aria-label="Antwort ${i + 1}" placeholder="Antwort ${i + 1}" data-i="${i}" autocomplete="off">
+      ${fest ? '' : html`<button type="button" class="ghost" data-hoch="${i}" aria-label="Nach oben" ${i ? '' : 'disabled'}>↑</button><button type="button" class="ghost" data-runter="${i}" aria-label="Nach unten" ${i < texte.length - 1 ? '' : 'disabled'}>↓</button>`}
+      <button type="button" class="ghost" data-raus="${i}" aria-label="Antwort ${i + 1} entfernen" ${texte.length > 2 ? '' : 'disabled'}>×</button></li>`)}`);
+    if (fokus != null) $(`[data-i="${fokus}"]`, ol)?.focus();
+    vorschau();
+  };
+  zeichnen(); if (neu) f.frage.focus();
+  f.addEventListener('input', (ev) => { dirty = true; if (ev.target.dataset.i) texte[ev.target.dataset.i] = ev.target.value; vorschau(); });
+  ol.addEventListener('keydown', (ev) => {
+    const i = Number(ev.target.dataset.i); if (Number.isNaN(i)) return;
+    if (ev.key === 'Enter') { ev.preventDefault(); if (fest && i < alteZahl - 1) return; texte.splice(i + 1, 0, ''); zeichnen(i + 1); }
+    if (ev.key === 'Backspace' && !ev.target.value && texte.length > 2 && i >= alteZahl) { ev.preventDefault(); texte.splice(i, 1); zeichnen(Math.max(0, i - 1)); }
+  });
+  ol.addEventListener('paste', (ev) => {
+    const z = ev.clipboardData.getData('text').split(/\r?\n/).map((x) => x.trim()).filter(Boolean), i = Number(ev.target.dataset.i); if (z.length < 2 || i < alteZahl) return;
+    ev.preventDefault(); dirty = true; texte.splice(i, texte[i] ? 0 : 1, ...z.map((x) => x.slice(0, 80))); texte = texte.filter((x, k) => x || k < alteZahl); while (texte.length < 2) texte.push(''); zeichnen();
+  });
+  ol.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('button'); if (!b) return; const { hoch, runter, raus } = b.dataset;
+    const tausch = (a, c) => { [texte[a], texte[c]] = [texte[c], texte[a]]; dirty = true; zeichnen(c); };
+    if (hoch) tausch(Number(hoch), hoch - 1);
+    else if (runter) tausch(Number(runter), Number(runter) + 1);
+    else if (raus) {
+      const i = Number(raus);
+      if (i < alteZahl) {
+        try { if (!(await confirmBox(`„${p.optionen[i]}“ mit allen Stimmen dafür sofort entfernen?`))) return; await DB.rpc('poll_remove_option', { p_poll: p.id, p_index: i }); } catch (err) { return toast(err.message, true); }
+        p.optionen.splice(i, 1); alteZahl--;
+      }
+      texte.splice(i, 1); dirty = true; zeichnen();
+    }
+  });
+  on(f, '#mehr', () => { texte.push(''); zeichnen(texte.length - 1); });
+  on(el, '.zurueck', async (a, ev) => { if (!dirty) return; ev.preventDefault(); if (await confirmBox('Änderungen verwerfen?')) location.hash = liste; });
+  on(el, '#ue', async (x, ev) => {
+    const v = lesen(), btn = $('.ed-ende .primary', f);
+    if (!v.frage) throw new Error('Bitte eine Frage eingeben');
+    if (v.typ === 'auswahl' || v.typ === 'rang') {
+      if (v.optionen.slice(0, alteZahl).some((t) => !t)) throw new Error('Antworten mit Stimmen bitte über das × entfernen');
+      v.optionen = v.optionen.filter(Boolean);
+      if (v.optionen.length < 2) throw new Error('Mindestens zwei Antworten');
+      if (v.optionen.length > 40) throw new Error('Höchstens 40 Antworten');
+      if (new Set(v.optionen.map((t) => t.toLowerCase())).size < v.optionen.length) throw new Error('Eine Antwort gibt es doppelt');
+    }
+    btn.disabled = true;
+    try {
+      if (neu) await DB.insert('polls', { event_id: wahl ? f.event.value : e.id, ...v });
+      else {
+        if (alteZahl) {
+          const jetzt = (await DB.list('polls', { id }))[0]?.optionen || [], dazu = jetzt.slice(alteZahl);
+          if (dazu.length) { const eigene = v.optionen.slice(alteZahl).filter((t) => !dazu.some((y) => y.toLowerCase() === t.toLowerCase())); v.optionen = [...v.optionen.slice(0, alteZahl), ...dazu, ...eigene]; }
+        }
+        await DB.update('polls', id, v);
+      }
+    } catch (err) { btn.disabled = false; throw err; }
+    toast(neu ? 'Umfrage erstellt' : 'Gespeichert'); location.hash = liste;
+  }, 'submit');
+}
+
+Tabs.umfragen = async (el, e, sub) => {
   const kom = isKom();
+  if (sub && kom) return umfrageEditor(el, e, sub);
   const [polls, votes, erg, leute] = await Promise.all([DB.list('polls', { event_id: e.id }), DB.list('poll_votes'), DB.rpc('poll_results', { p_event: e.id }), kom ? DB.list('students') : []]);
+  if (!kom) polls.splice(0, polls.length, ...polls.filter((p) => !p.nur_link));
   polls.sort((a, b) => pollOffen(b) - pollOffen(a) || b.created_at.localeCompare(a.created_at));
   const alle = leute.filter((s) => s.rolle !== 'admin').sort(nachName);
-  put(el, html`${kom ? html`<button class="primary" id="new">+ Umfrage</button>` : ''}${polls.length ? '' : empty('Noch keine Umfragen.')}
+  put(el, html`${kom ? html`<a class="btn primary" id="new" href="#/event/${e.id}/umfragen/neu">+ Umfrage</a>` : ''}${polls.length ? '' : empty('Noch keine Umfragen.')}
     <div class="umfragen">${polls.map((p) => {
-      const r = erg.find((x) => x.id === p.id), mine = votes.find((x) => x.poll_id === p.id && x.student_id === ME.id), info = [pollInfo(p);
+      const r = erg.find((x) => x.id === p.id), mine = votes.find((x) => x.poll_id === p.id && x.student_id === ME.id), info = [pollInfo(p), kom && p.nur_link ? (p.kurz || p.teilen ? 'nur über den Link' : 'nicht angezeigt') : ''].filter(Boolean).join(' · '), gaeste = r?.gaeste || 0, anzahl = p.nur_link ? `${r?.stimmen || 0} über den Link` : `${(r?.stimmen || 0) - gaeste} von ${alle.length} haben abgestimmt${gaeste ? `, ${gaeste} über den Link` : ''}`;
       return html`<form class="card" data-vote="${p.id}"><h3>${p.frage}</h3>${info ? html`<p class="muted">${info}</p>` : ''}
         ${pollFelder(p, mine, r, kom)}
         ${r?.texte?.length ? html`<details class="texte"><summary>${r.texte.length} ${r.texte.length === 1 ? 'Antwort' : 'Antworten'}</summary><ul>${r.texte.map((t) => html`<li class="pre">${t}</li>`)}</ul></details>` : ''}
         <div class="row">${pollOffen(p) ? html`<button class="primary">${mine ? 'Ändern' : p.typ === 'text' ? 'Absenden' : 'Abstimmen'}</button>` : ''}
-          ${kom ? html`<button type="button" data-teilen="${p.id}">Teilen</button><button type="button" data-edit="${p.id}">Bearbeiten</button><button type="button" data-csv="${p.id}">Als CSV</button><button type="button" class="ghost" data-del="${p.id}">Löschen</button>` : ''}</div>
+          ${kom ? html`<button type="button" data-teilen="${p.id}">Teilen</button><a class="btn" href="#/event/${e.id}/umfragen/${p.id}">Bearbeiten</a><button type="button" data-csv="${p.id}">Als CSV</button><button type="button" class="ghost" data-del="${p.id}">Löschen</button>` : ''}</div>
         ${kom ? html`<p class="beteiligung">${p.anonym ? html`<span>${anzahl}</span>` : html`<button type="button" class="link" data-wer="${p.id}">${anzahl}</button>`}</p>` : r?.stimmen ? html`<p class="beteiligung">${r.stimmen} ${r.stimmen === 1 ? 'Stimme' : 'Stimmen'}</p>` : ''}</form>`;
     })}</div>`);
-  const fields = (p = {}, has = false) => [{ n: 'frage', label: 'Frage', value: p.frage, required: true },
-    ...(has ? [] : [{ n: 'typ', label: 'Art', type: 'select', value: p.typ || 'auswahl', options: ARTEN }]),
-    ...(!has || ['auswahl', 'rang'].includes(p.typ) ? [{ n: 'opts', label: 'Antworten, eine pro Zeile', type: 'textarea', value: p.typ === 'skala' ? '' : (p.optionen || []).join('\n'), required: true, wenn: has ? null : ['typ', 'auswahl', 'rang'] }] : []),
-    ...(!has || p.typ === 'skala' ? [{ n: 'von', label: '1 bedeutet (optional)', value: p.typ === 'skala' ? p.optionen?.[0] : '', wenn: has ? null : ['typ', 'skala'] }, { n: 'bis', label: '5 bedeutet (optional)', value: p.typ === 'skala' ? p.optionen?.[1] : '', wenn: has ? null : ['typ', 'skala'] }] : []),
-    ...(!has || p.typ === 'auswahl' ? [{ n: 'mehrfach', label: 'Mehrere Antworten', type: 'checkbox', value: p.mehrfach, wenn: has ? null : ['typ', 'auswahl'] },
-      { n: 'max_auswahl', label: 'Höchstens (leer = beliebig viele)', type: 'number', value: p.max_auswahl, wenn: ['mehrfach', 'true'] },
-      { n: 'eigene', label: 'Eigene Antworten erlauben', type: 'checkbox', value: p.eigene, wenn: has ? null : ['typ', 'auswahl'] }] : []),
-    ...(!has || p.typ !== 'text' ? [{ n: 'ergebnis', label: 'Ergebnis sehen', type: 'select', value: p.ergebnis || 'komitee', options: [['komitee', 'Nur Komitee'], ['abgestimmt', 'Alle, die abgestimmt haben'], ['alle', 'Alle, sofort']], wenn: has ? null : ['typ', 'auswahl', 'rang', 'skala'] }] : []),
-    { n: 'offen_bis', label: 'Abstimmen bis (optional)', type: 'datetime-local', value: alsEingabe(p.offen_bis) },
-    ...(has && p.anonym ? [] : [{ n: 'anonym', label: 'Anonym, auch für das Komitee', type: 'checkbox', value: p.anonym }]),
-    { n: 'offen', label: 'Offen', type: 'checkbox', value: p.offen ?? true }];
-  const read = (v, alt = {}) => {
-    const typ = v.typ || alt.typ || 'auswahl', { opts, von, bis, ...r } = v;
-    if (typ === 'auswahl' || typ === 'rang') { r.optionen = [...new Set(opts.split('\n').map((x) => x.trim()).filter(Boolean))]; if (r.optionen.length < 2) throw new Error('Mindestens zwei Antworten'); }
-    else r.optionen = typ === 'skala' && (von || bis) ? [von || '', bis || ''] : [];
-    if (typ !== 'auswahl') Object.assign(r, { mehrfach: false, eigene: false });
-    r.max_auswahl = r.mehrfach && Math.floor(v.max_auswahl) > 0 ? Math.floor(v.max_auswahl) : null;
-    if (typ === 'text') r.ergebnis = 'komitee';
-    r.offen_bis = v.offen_bis ? new Date(v.offen_bis).toISOString() : null;
-    return r;
-  };
-  const poll = (b) => polls.find((p) => p.id === (b.dataset.edit || b.dataset.del || b.dataset.csv || b.dataset.wer || b.dataset.teilen || b.closest('[data-vote]').dataset.vote));
-  on(el, '#new', async () => { const v = await dialog('Neue Umfrage', fields(), 'Erstellen'); if (v) { await DB.insert('polls', { event_id: e.id, ...read(v) }); refresh(); } });
-  on(el, '[data-edit]', async (b) => {
-    const p = poll(b), has = (erg.find((x) => x.id === p.id)?.stimmen || 0) > 0, liste = has && ['auswahl', 'rang'].includes(p.typ);
-    const v = await dialog('Umfrage bearbeiten', fields(p, has), 'Speichern', liste ? 'Es gibt schon Stimmen: Antworten nur umformulieren oder unten ergänzen. Löschen geht über das × in der Umfrage.' : '');
-    if (!v) return;
-    const r = read(v, p); if (liste && r.optionen.length < p.optionen.length) throw new Error('Antworten bitte über das × löschen');
-    await DB.update('polls', p.id, r); refresh();
+  const poll = (b) => polls.find((p) => p.id === (b.dataset.del || b.dataset.csv || b.dataset.wer || b.dataset.teilen || b.closest('[data-vote]').dataset.vote));
+  on(el, '[data-teilen]', async (b) => {
+    const p = poll(b);
+    if (!p.kurz) { const kurz = kurzCode(); await DB.update('polls', p.id, { kurz }); p.kurz = kurz; }
+    const url = pollLink(p);
+    const d = fensterZeigen('Umfrage teilen', html`<p class="muted">Jeder mit dem Link kann ohne Konto abstimmen.</p>
+      <div class="linkzeile"><input readonly value="${url}" aria-label="Link"><button type="button" class="primary" data-kopie>Kopieren</button></div>
+      <div class="linkqr">${qrSvg(url)}</div>
+      <label class="check"><input type="checkbox" data-nurlink ${p.nur_link ? '' : 'checked'}> Auch allen Schülern in der App anzeigen</label>
+      <div class="row">${navigator.share ? html`<button type="button" data-senden>Senden</button>` : ''}<button type="button" class="ghost" data-linkaus>Link deaktivieren</button></div>`);
+    d.addEventListener('close', () => refresh());
+    $('[data-kopie]', d).onclick = async () => { const i = $('.linkzeile input', d); try { await navigator.clipboard.writeText(url); } catch { i.select(); document.execCommand('copy'); } toast('Link kopiert'); };
+    if (navigator.share) $('[data-senden]', d).onclick = () => navigator.share({ title: p.frage, url }).catch(() => {});
+    const sicher = (fn) => async (ev) => { try { await fn(ev); } catch (err) { toast(err.message, true); } };
+    $('[data-nurlink]', d).onchange = sicher((ev) => DB.update('polls', p.id, { nur_link: !ev.target.checked }));
+    $('[data-linkaus]', d).onclick = sicher(async () => { await DB.update('polls', p.id, { kurz: null, teilen: null }); d.close(); toast('Link deaktiviert'); });
   });
   on(el, '[data-del]', async (b) => { if (await confirmBox('Umfrage löschen?')) { await DB.remove('polls', b.dataset.del); refresh(); } });
   on(el, '[data-optweg]', async (b, ev) => {
@@ -287,6 +418,8 @@ Tabs.umfragen = async (el, e) => {
     const p = poll(b), v = votes.filter((x) => x.poll_id === p.id), fehlt = alle.filter((s) => !v.some((x) => x.student_id === s.id));
     const da = leute.filter((s) => v.some((x) => x.student_id === s.id)).sort(nachName), gaeste = v.filter((x) => !x.student_id).sort((a, c) => (a.gast_name || '').localeCompare(c.gast_name || '', 'de'));
     fensterZeigen(p.frage, html`<div class="wer">${da.length ? html`<h4>Abgestimmt</h4><dl>${da.map((s) => html`<dt>${voll(s)}</dt><dd>${antwortText(p, v.find((x) => x.student_id === s.id))}</dd>`)}</dl>` : ''}
+      ${gaeste.length ? html`<h4>Über den Link</h4><dl>${gaeste.map((x) => html`<dt>${x.gast_name || 'Ohne Namen'}</dt><dd>${antwortText(p, x)}</dd>`)}</dl>` : ''}
+      ${fehlt.length && !p.nur_link ? html`<h4>Fehlt noch</h4><p>${fehlt.map(voll).join(', ')}</p>` : ''}</div>`);
   });
   on(el, '[data-csv]', (b) => {
     const p = poll(b), r = erg.find((x) => x.id === p.id), v = votes.filter((x) => x.poll_id === p.id);
@@ -312,7 +445,7 @@ Tabs.schichten = async (el, e) => {
       return html`<div class="card"><span class="date">${datum(s.tag)} · ${uhr(s.von)}–${uhr(s.bis)}</span><h3>${s.titel}</h3><span class="pill ${a.length >= s.plaetze ? 'ok' : 'warn'}">${a.length}/${s.plaetze} besetzt</span>
         <ul class="chips">${a.map((x) => html`<li class="${x.tausch ? 'swap' : ''}">${nameOf(x.student_id)}${x.tausch ? ' ⇄' : ''}${isKom() ? html`<button data-rm="${x.id}" aria-label="Entfernen">×</button>` : ''}</li>`)}</ul>
         ${a.filter((x) => x.tausch && !mine && SETTINGS.tausch_erlaubt !== false).map((x) => html`<button class="wide" data-take="${x.id}">Von ${nameOf(x.student_id)} übernehmen</button>`)}
-        <div class="row">${mine ? html`${SETTINGS.tausch_erlaubt === false && !own.tausch ? '' : html`<button data-offer="${s.id}" data-v="${own.tausch ? '' : '1'}">${own.tausch ? 'Tauschangebot zurückziehe' : 'Zum Tausch anbieten'}</button>`}
+        <div class="row">${mine ? html`${SETTINGS.tausch_erlaubt === false && !own.tausch ? '' : html`<button data-offer="${s.id}" data-v="${own.tausch ? '' : '1'}">${own.tausch ? 'Tauschangebot zurückziehen' : 'Zum Tausch anbieten'}</button>`}
           ${SETTINGS.austragen_erlaubt !== false ? html`<button class="ghost" data-leave="${s.id}">Austragen</button>` : ''}` : a.length < s.plaetze ? html`<button class="primary" data-join="${s.id}">Eintragen</button>` : ''}
           ${isKom() ? html`<button data-assign="${s.id}">Zuweisen</button><button class="ghost" data-del="${s.id}">Löschen</button>` : ''}</div></div>`;
     })}</div>`);
