@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sitzplaner</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/figtree@5/400.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/figtree@5/500.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/figtree@5/600.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/figtree@5/700.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand"><span class="logo"></span><span>Sitzplaner</span></div>
+  <button id="projectChip" class="chip" title="Projektdetails bearbeiten">
+    <span class="pname" id="pName"></span><span class="pmeta" id="pMeta"></span>
+  </button>
+  <div class="spacer"></div>
+  <button id="undoBtn" class="icon" title="Rückgängig (Strg+Z)" aria-label="Rückgängig"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11"/></svg></button>
+  <button id="autoBtn" title="Gäste ohne Platz verteilen – Gruppen bleiben zusammen">Automatisch verteilen</button>
+  <button id="printBtn">Drucken</button>
+  <button id="findBtn" title="QR-Code für Gäste: Namen eingeben, Tisch erfahren">Find your Seat</button>
+  <button id="exportPng">PNG</button>
+  <button id="exportPdf" class="primary">PDF</button>
+  <div class="menu-wrap">
+    <button id="fileBtn" aria-haspopup="true" aria-expanded="false">Datei <span class="caret">▾</span></button>
+    <div id="fileMenu" class="menu" hidden>
+      <button class="mi" id="mSave"><b>Projekt speichern</b><small>Als Datei herunterladen</small></button>
+      <button class="mi" id="mLoad"><b>Projekt hochladen</b></button>
+      <button class="mi" id="mImport"><b>Gäste importieren</b></button>
+      <hr>
+      <button class="mi" id="mProjects"><b>Alle Projekte</b></button>
+      <button class="mi danger" id="mClear"><b>Plan leeren</b></button>
+      <div class="menu-foot" id="autosaveInfo"></div>
+    </div>
+  </div>
+  <button id="fullBtn" aria-pressed="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg><span>Vollbild</span></button>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <section class="card">
+      <h2>Gäste <span id="guestCount" class="badge">0</span></h2>
+      <form id="guestForm" class="guest-form">
+        <input id="guestName" placeholder="Name" required autocomplete="off">
+        <div class="row">
+          <input id="guestGroup" list="groupList" placeholder="Gruppe (optional)" autocomplete="off">
+          <input id="guestExtra" type="number" inputmode="numeric" value="0" title="Weitere Personen, die mit am Tisch sitzen sollen" aria-label="Weitere Personen">
+          <button class="primary icon">+</button>
+        </div>
+        <datalist id="groupList"></datalist>
+      </form>
+      <button id="importOpen" class="wide ghost">CSV / Liste importieren</button>
+      <input id="search" type="search" placeholder="Suchen">
+      <div id="unassigned" class="guest-list" data-drop="unassigned"></div>
+    </section>
+
+    <section class="card">
+      <h2>Tisch hinzufügen</h2>
+      <div class="row">
+        <select id="tableShape">
+          <option value="round">Rund</option>
+          <option value="rect">Rechteckig</option>
+          <option value="long">Lange Tafel</option>
+        </select>
+        <input id="tableSeats" type="number" inputmode="numeric" value="8" aria-label="Plätze" title="Anzahl Plätze">
+        <button id="addTable" class="primary icon">+</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Objekt hinzufügen</h2>
+      <div class="row">
+        <select id="objKind">
+          <option>Bühne</option><option>Tanzfläche</option><option>Buffet</option><option>DJ</option>
+          <option>Bar</option><option>Eingang</option><option>Fotobox</option><option>Sonstiges</option>
+        </select>
+        <button id="addObj" class="primary icon">+</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Namen am Tisch</h2>
+      <div class="seg" id="nameMode">
+        <button data-names="full">Ganzer Name</button>
+        <button data-names="initials">Initialen</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Statistik</h2>
+      <div id="stats" class="stats"></div>
+    </section>
+  </aside>
+
+  <section class="stage">
+    <div class="canvas-wrap" id="wrap"><div id="sizer"><div id="canvas" class="canvas"></div></div></div>
+    <div class="zoombar" role="group" aria-label="Zoom">
+      <button id="zOut" title="Verkleinern" aria-label="Verkleinern">−</button>
+      <button id="zVal" title="Auf 100 % zurücksetzen">100 %</button>
+      <button id="zIn" title="Vergrößern" aria-label="Vergrößern">+</button>
+      <button id="zFit" title="Alles einpassen" aria-label="Alles einpassen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg></button>
+    </div>
+  </section>
+</main>
+
+<!-- Find your Seat -->
+<dialog id="findDialog" class="wide"><form method="dialog">
+  <header><h3>Find your Seat</h3></header>
+  <div class="body">
+    <div class="qrbox"><canvas id="qrCanvas" width="10" height="10"></canvas><div id="qrInfo" class="preview"></div></div>
+    <div class="field"><label for="fyUrl">Adresse dieser Sitzplaner-Seite im Internet</label>
+      <input id="fyUrl" type="url" inputmode="url">
+      <p class="hint">Muss öffentlich erreichbar sein.</p></div>
+    <label class="check"><input id="fyMates" type="checkbox" checked> Tischnachbarn anzeigen</label>
+    <p class="hint">Wer den Code hat, kann Namen und Tische auslesen. Nach Änderungen am Plan neu erzeugen und drucken.</p>
+  </div>
+  <footer>
+    <button type="button" id="fyCopy">Link kopieren</button>
+    <a id="fyTest" class="btn" target="_blank" rel="noopener">Testen</a>
+    <button type="button" id="fyPng">QR als Bild</button>
+    <span class="grow"></span>
+    <button value="close">Schließen</button>
+    <button type="button" id="fyPoster" class="primary">Aufsteller (PDF)</button>
+  </footer>
+</form></dialog>
+
+<!-- Projekt anlegen / bearbeiten -->
+<dialog id="projectDialog"><form method="dialog">
+  <header><h3 id="pjTitle">Projekt</h3></header>
+  <div class="body">
+    <div class="field"><label for="pjName">Name des Events</label><input id="pjName" required></div>
+    <div class="grid2">
+      <div class="field"><label for="pjDate">Datum</label><input id="pjDate" type="date"></div>
+      <div class="field"><label for="pjCode">Interner Code</label><input id="pjCode"></div>
+    </div>
+  </div>
+  <footer><span class="grow"></span><button value="cancel" formnovalidate>Abbrechen</button><button value="ok" class="primary" id="pjOk">Speichern</button></footer>
+</form></dialog>
+
+<!-- Alle Projekte -->
+<dialog id="projectsDialog"><form method="dialog">
+  <header><h3>Alle Projekte</h3></header>
+  <div class="body"><div id="projList" class="plist"></div></div>
+  <footer><button type="button" id="pjNew" class="primary">Neues Projekt</button><span class="grow"></span><button value="close">Schließen</button></footer>
+</form></dialog>
+
+<!-- Speichern erklärt -->
+<dialog id="saveDialog"><form method="dialog">
+  <header><h3>Projekt speichern</h3><p id="saveName"></p></header>
+  <div class="body">
+    <p id="saveAuto" class="muted"></p>
+    <div id="saveFallback" hidden>
+      <p class="hint">Download hier nicht möglich, bitte den Text kopieren.</p>
+      <textarea id="saveText" rows="5" readonly></textarea>
+    </div>
+  </div>
+  <footer><span class="grow"></span><button value="close">Schließen</button><button type="button" id="saveGo" class="primary">Datei herunterladen</button></footer>
+</form></dialog>
+
+<!-- Hochladen -->
+<dialog id="loadDialog"><form method="dialog">
+  <header><h3>Projekt hochladen</h3></header>
+  <div class="body">
+    <label class="drop" for="loadFile"><b>Datei auswählen</b><small>Sitzplaner-Projekt (.json)</small></label>
+    <input id="loadFile" type="file" accept=".json,application/json" hidden>
+    <details><summary>Oder gespeicherten Text einfügen</summary><textarea id="loadText" rows="5" placeholder="{ … }"></textarea><button type="button" id="loadTextGo" class="wide">Aus Text öffnen</button></details>
+  </div>
+  <footer><span class="grow"></span><button value="close">Abbrechen</button></footer>
+</form></dialog>
+
+<!-- Gäste importieren -->
+<dialog id="importDialog"><form method="dialog">
+  <header><h3>Gäste importieren</h3></header>
+  <div class="body">
+    <label class="drop" for="impFile"><b>CSV-Datei auswählen</b><small>.csv oder .txt</small></label>
+    <input id="impFile" type="file" accept=".csv,.txt,text/csv,text/plain" hidden>
+    <textarea id="impText" rows="6" aria-label="Liste"></textarea>
+    <p class="hint">Name;Gruppe;Farbe, eine Person pro Zeile</p>
+    <div id="impPreview" class="preview"></div>
+  </div>
+  <footer><span class="grow"></span><button value="cancel" formnovalidate>Abbrechen</button><button type="button" id="impGo" class="primary" disabled>Importieren</button></footer>
+</form></dialog>
+
+<dialog id="tableDialog"><form method="dialog">
+  <header><h3>Tisch bearbeiten</h3></header>
+  <div class="body">
+    <div class="field"><label for="tdName">Name</label><input id="tdName"></div>
+    <div class="grid2">
+      <div class="field"><label for="tdSeats">Plätze</label><input id="tdSeats" type="number" step="any" inputmode="numeric"></div>
+      <div class="field"><label for="tdShape">Form</label>
+        <select id="tdShape"><option value="round">Rund</option><option value="rect">Rechteckig</option><option value="long">Lange Tafel</option></select></div>
+    </div>
+    <div class="field"><label for="tdRot">Drehung</label>
+      <div class="rotrow"><button type="button" data-rot="-15">↺ 15°</button><input id="tdRot" type="number" step="any" inputmode="numeric"><button type="button" data-rot="15">↻ 15°</button></div></div>
+  </div>
+  <footer><button value="delete" class="danger" formnovalidate>Löschen</button><button value="duplicate" formnovalidate>Duplizieren</button><span class="grow"></span><button value="cancel" formnovalidate>Abbrechen</button><button value="ok" class="primary">Speichern</button></footer>
+</form></dialog>
+
+<dialog id="objDialog"><form method="dialog">
+  <header><h3>Objekt bearbeiten</h3></header>
+  <div class="body">
+    <div class="field"><label for="odName">Beschriftung</label><input id="odName"></div>
+    <div class="grid2">
+      <div class="field"><label for="odW">Breite</label><input id="odW" type="number" step="any" inputmode="numeric"></div>
+      <div class="field"><label for="odH">Höhe</label><input id="odH" type="number" step="any" inputmode="numeric"></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label for="odColor">Farbe</label><input id="odColor" type="color"></div>
+      <div class="field"><label for="odRot">Drehung</label>
+        <div class="rotrow"><button type="button" data-rot="-15">↺</button><input id="odRot" type="number" step="any" inputmode="numeric"><button type="button" data-rot="15">↻</button></div></div>
+    </div>
+  </div>
+  <footer><button value="delete" class="danger" formnovalidate>Löschen</button><button value="duplicate" formnovalidate>Duplizieren</button><span class="grow"></span><button value="cancel" formnovalidate>Abbrechen</button><button value="ok" class="primary">Speichern</button></footer>
+</form></dialog>
+
+<dialog id="guestDialog"><form method="dialog">
+  <header><h3>Gast bearbeiten</h3></header>
+  <div class="body">
+    <div class="field"><label for="gdName">Name</label><input id="gdName"></div>
+    <div class="field"><label for="gdGroup">Gruppe</label><input id="gdGroup" list="groupList" placeholder="keine"></div>
+    <div class="field"><label>Farbe</label>
+      <div class="colorrow"><label class="check"><input id="gdUse" type="checkbox"> Eigene Farbe</label><input id="gdColor" type="color" value="#8b5cf6"></div>
+      <label class="check"><input id="gdApply" type="checkbox"> Für die ganze Gruppe übernehmen</label>
+    </div>
+  </div>
+  <footer><button value="delete" class="danger" formnovalidate>Löschen</button><button value="unseat" id="gdUnseat" formnovalidate>Vom Platz nehmen</button><span class="grow"></span><button value="cancel" formnovalidate>Abbrechen</button><button value="ok" class="primary">Speichern</button></footer>
+</form></dialog>
+
+<dialog id="msgDialog"><form method="dialog">
+  <div class="body"><p id="msgText" class="msg"></p></div>
+  <footer><span class="grow"></span><button value="cancel" id="msgCancel" formnovalidate>Abbrechen</button><button value="ok" class="primary">OK</button></footer>
+</form></dialog>
+
+<dialog id="imgDialog"><form method="dialog">
+  <header><h3>Plan als Bild</h3><p>Bild lange drücken bzw. Rechtsklick → Bild speichern.</p></header>
+  <div class="body"><img id="imgOut" alt="Sitzplan"></div>
+  <footer><span class="grow"></span><button value="close">Schließen</button></footer>
+</form></dialog>
+
+<img id="printImg" alt="">
+<script src="qr.js"></script>
+<script src="find.js"></script>
+<script src="boot.js"></script>
+</body>
+</html>
